@@ -1,95 +1,96 @@
-from fastapi import APIRouter, Depends, HTTPException
-from mysql.connector import MySQLConnection
+from decimal import Decimal
 
-from src.database import get_db
-from src.models.agent import AgentCreate, AgentResponse
-from src.models.common import APIResponse
+from fastapi import APIRouter
+from pydantic import BaseModel, Field
+
+from src.database import fetch_all, fetch_one, transaction
+from src.models.common import APIResponse, Email, ShortText, ok
+from src.security import Admin, Agent, Db, temporary_password
+from src.services import accounts, audit
 
 router = APIRouter(prefix="/agents", tags=["Agents"])
 
-@router.get(
-    "/{agent_id}",
-    response_model=APIResponse,
-    summary="Get Agent Details",
-    description="Fetch details of a specific agent including total commission earned.",
-)
-def get_agent(agent_id: int, db: MySQLConnection = Depends(get_db)):
-    cursor = db.cursor(dictionary=True)
-    
-    # Get basic agent info
-    cursor.execute(
-        "SELECT agent_id, name, commission_rate, region FROM agent WHERE agent_id = %s",
-        (agent_id,)
-    )
-    agent = cursor.fetchone()
-    if not agent:
-        cursor.close()
-        raise HTTPException(status_code=404, detail="Agent not found")
-        
-    # Calculate commission from all their sold policies
-    cursor.execute(
-        "SELECT SUM(premium_amount) as total_premium FROM policy WHERE agent_id = %s",
-        (agent_id,)
-    )
-    result = cursor.fetchone()
-    total_premium = result["total_premium"] if result and result["total_premium"] else 0
-    
-    total_earned = total_premium * (agent["commission_rate"] / 100)
-    agent["total_commission_earned"] = total_earned
-    
-    cursor.close()
-    return APIResponse(
-        success=True,
-        message="Agent details retrieved",
-        data=AgentResponse(**agent)
+
+class AgentCreate(BaseModel):
+    name: ShortText
+    email: Email
+    region: ShortText
+    commission_rate: Decimal = Field(default=Decimal("0"), ge=0, le=100, decimal_places=2)
+
+
+class CustomerOnboard(BaseModel):
+    name: ShortText
+    email: Email
+
+
+@router.get("/me", summary="Your agent profile and commission")
+def my_profile(user: Agent, db: Db) -> APIResponse:
+    return ok(
+        fetch_one(
+            db,
+            "SELECT a.agent_id, a.name, a.commission_rate, a.region, "
+            "(SELECT COALESCE(SUM(amount), 0) FROM commission_ledger l WHERE l.agent_id = a.agent_id) "
+            "AS total_commission_earned FROM agent a WHERE a.agent_id = %s",
+            (user.agent_id,),
+        )
     )
 
-@router.get(
-    "/{agent_id}/customers",
-    response_model=APIResponse,
-    summary="Get Agent Customers",
-    description="Fetch a list of all customers onboarded by this agent.",
-)
-def get_agent_customers(agent_id: int, db: MySQLConnection = Depends(get_db)):
-    cursor = db.cursor(dictionary=True)
-    cursor.execute(
-        "SELECT customer_id, full_name, email, kyc_status FROM customer WHERE agent_id = %s",
-        (agent_id,)
-    )
-    customers = cursor.fetchall()
-    cursor.close()
-    
-    return APIResponse(
-        success=True,
-        message=f"Found {len(customers)} customers",
-        data=customers
+
+@router.get("/me/customers", summary="Your customers")
+def my_customers(user: Agent, db: Db) -> APIResponse:
+    return ok(
+        fetch_all(
+            db,
+            "SELECT customer_id, full_name, email, kyc_status FROM customer WHERE agent_id = %s "
+            "ORDER BY full_name",
+            (user.agent_id,),
+        )
     )
 
-@router.post(
-    "/",
-    response_model=APIResponse,
-    summary="Create a new agent",
-    description="Allows an admin to add a new agent to the system.",
-    responses={
-        200: {"description": "Agent created successfully", "model": APIResponse},
-        500: {"description": "Failed to create agent"},
-    },
-)
-def create_agent(body: AgentCreate, db: MySQLConnection = Depends(get_db)):
-    cursor = db.cursor()
-    try:
+
+@router.post("/me/customers", status_code=201, summary="Create an account for a new customer")
+def onboard_customer(body: CustomerOnboard, user: Agent, db: Db) -> APIResponse:
+    """Returns a temporary password once. The customer must replace it at first sign-in."""
+    password = temporary_password()
+    with transaction(db) as cursor:
+        customer_id = accounts.create_customer(
+            cursor, name=body.name, email=body.email, agent_id=user.agent_id
+        )
+        accounts.create_login(
+            cursor,
+            email=body.email,
+            password=password,
+            role="customer",
+            name=body.name,
+            temporary=True,
+            customer_id=customer_id,
+        )
+        audit.record(cursor, user, "onboarded_customer", "customer", customer_id)
+    return ok(
+        {"customer_id": customer_id, "email": body.email, "temporary_password": password},
+        "Customer account created",
+    )
+
+
+@router.post("", status_code=201, summary="Create an agent (admin)")
+def create_agent(body: AgentCreate, user: Admin, db: Db) -> APIResponse:
+    password = temporary_password()
+    with transaction(db) as cursor:
         cursor.execute(
             "INSERT INTO agent (name, commission_rate, region) VALUES (%s, %s, %s)",
-            (body.name, body.commission_rate, body.region)
+            (body.name, body.commission_rate, body.region),
         )
-        db.commit()
-    except Exception as e:
-        db.rollback()
-        cursor.close()
-        raise HTTPException(status_code=500, detail="Failed to create agent.") from e
-        
-    cursor.close()
-    return APIResponse(
-        success=True,
-        message="Agent created successfully"
+        agent_id = cursor.lastrowid
+        accounts.create_login(
+            cursor,
+            email=body.email,
+            password=password,
+            role="agent",
+            name=body.name,
+            temporary=True,
+            agent_id=agent_id,
+        )
+        audit.record(cursor, user, "created_agent", "agent", agent_id, name=body.name)
+    return ok(
+        {"agent_id": agent_id, "email": body.email, "temporary_password": password}, "Agent created"
     )

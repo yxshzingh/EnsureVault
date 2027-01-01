@@ -1,117 +1,92 @@
-from fastapi import APIRouter, Depends, HTTPException
-from mysql.connector import MySQLConnection
+import json
+
+from fastapi import APIRouter, Query
 from pydantic import BaseModel
 
-from src.database import get_db
-from src.models.admin import AdminDashboardResponse, AdminKPIs, LeaderboardEntry
-from src.models.common import APIResponse
-
-class ClaimsManagerCreate(BaseModel):
-    name: str
-    region: str
-    specialization: str
+from src.database import fetch_all, fetch_one, transaction
+from src.models.common import APIResponse, Email, ShortText, ok
+from src.security import Admin, Db, temporary_password
+from src.services import accounts, audit
 
 router = APIRouter(prefix="/admin", tags=["Admin"])
 
 
-@router.get(
-    "/dashboard",
-    response_model=APIResponse,
-    summary="Get Admin dashboard data",
-    description="Retrieve aggregate KPIs and the agent leaderboard for the main admin view.",
-)
-def get_admin_dashboard(db: MySQLConnection = Depends(get_db)):
-    cursor = db.cursor(dictionary=True)
-
-    try:
-        # 1. Fetch KPIs
-        # Total Revenue (Successful payments)
-        cursor.execute("SELECT COALESCE(SUM(amount), 0) as total_revenue FROM payment WHERE status = 'Success'")
-        total_revenue = cursor.fetchone()["total_revenue"]
-
-        # Active Policies
-        cursor.execute("SELECT COUNT(*) as active_count FROM policy WHERE status = 'Active'")
-        active_policies = cursor.fetchone()["active_count"]
-
-        # Payouts & Claim Counts
-        cursor.execute("""
-            SELECT 
-                COALESCE(SUM(CASE WHEN status = 'Approved' THEN claim_amount ELSE 0 END), 0) as total_payouts,
-                COUNT(CASE WHEN status = 'Approved' THEN 1 END) as approved_count,
-                COUNT(CASE WHEN status = 'Rejected' THEN 1 END) as rejected_count
-            FROM claim
-        """)
-        claim_stats = cursor.fetchone()
-
-        # Company Reserve
-        cursor.execute("SELECT balance FROM company_reserve WHERE id = 1")
-        reserve_row = cursor.fetchone()
-        reserve_balance = reserve_row["balance"] if reserve_row else 0.0
-
-        kpis = AdminKPIs(
-            total_revenue=float(total_revenue),
-            active_policies=int(active_policies),
-            total_payouts=float(claim_stats["total_payouts"]),
-            approved_claims_count=int(claim_stats["approved_count"]),
-            rejected_claims_count=int(claim_stats["rejected_count"]),
-            reserve_balance=float(reserve_balance)
-        )
-
-        # 2. Fetch Leaderboard from View
-        cursor.execute("SELECT * FROM v_agent_leaderboard LIMIT 10")
-        leaderboard_rows = cursor.fetchall()
-        
-        leaderboard = [LeaderboardEntry(**row) for row in leaderboard_rows]
-
-        return APIResponse(
-            success=True,
-            message="Dashboard data retrieved",
-            data=AdminDashboardResponse(kpis=kpis, leaderboard=leaderboard)
-        )
-
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e)) from e
-    finally:
-        cursor.close()
+class ClaimsManagerCreate(BaseModel):
+    name: ShortText
+    email: Email
+    region: ShortText
+    specialization: ShortText
 
 
-@router.post(
-    "/claims-managers/",
-    response_model=APIResponse,
-    summary="Create a new claims manager",
-    description="Admin endpoint to create a new claims manager.",
-)
-def create_claims_manager(body: ClaimsManagerCreate, db: MySQLConnection = Depends(get_db)):
-    cursor = db.cursor(dictionary=True)
-    try:
-        # Check if claims_manager table exists, if not create it
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS claims_manager (
-                manager_id INT AUTO_INCREMENT PRIMARY KEY,
-                name VARCHAR(255) NOT NULL,
-                region VARCHAR(100),
-                specialization VARCHAR(100),
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-        
-        # Insert new claims manager
+@router.get("/dashboard", summary="Company figures and the agent leaderboard")
+def dashboard(user: Admin, db: Db) -> APIResponse:
+    kpis = fetch_one(
+        db,
+        """
+        SELECT
+            (SELECT COALESCE(SUM(amount), 0) FROM payment
+              WHERE kind = 'Premium' AND status = 'Success') AS total_revenue,
+            (SELECT COALESCE(SUM(amount), 0) FROM payment
+              WHERE kind = 'Payout' AND status = 'Success') AS total_payouts,
+            (SELECT COUNT(*) FROM policy_overview WHERE status = 'Active') AS active_policies,
+            (SELECT COUNT(*) FROM claim WHERE status = 'Approved') AS approved_claims_count,
+            (SELECT COUNT(*) FROM claim WHERE status = 'Rejected') AS rejected_claims_count,
+            (SELECT COUNT(*) FROM claim WHERE status IN ('Pending', 'Under Review')) AS open_claims_count,
+            (SELECT COALESCE(MAX(balance), 0) FROM company_reserve WHERE id = 1) AS reserve_balance
+        """,
+    )
+    return ok(
+        {"kpis": kpis, "leaderboard": fetch_all(db, "SELECT * FROM v_agent_leaderboard LIMIT 10")}
+    )
+
+
+@router.post("/claims-managers", status_code=201, summary="Create a claims manager")
+def create_claims_manager(body: ClaimsManagerCreate, user: Admin, db: Db) -> APIResponse:
+    password = temporary_password()
+    with transaction(db) as cursor:
         cursor.execute(
             "INSERT INTO claims_manager (name, region, specialization) VALUES (%s, %s, %s)",
-            (body.name, body.region, body.specialization)
+            (body.name, body.region, body.specialization),
         )
-        db.commit()
-        
         manager_id = cursor.lastrowid
-        
-        return APIResponse(
-            success=True,
-            message="Claims Manager created successfully",
-            data={"manager_id": manager_id, "name": body.name}
+        accounts.create_login(
+            cursor,
+            email=body.email,
+            password=password,
+            role="claims_manager",
+            name=body.name,
+            temporary=True,
+            manager_id=manager_id,
         )
-    except Exception as e:
-        db.rollback()
-        raise HTTPException(status_code=500, detail=f"Failed to create claims manager: {str(e)}") from e
-    finally:
-        cursor.close()
+        audit.record(
+            cursor, user, "created_claims_manager", "claims_manager", manager_id, name=body.name
+        )
+    return ok(
+        {"manager_id": manager_id, "email": body.email, "temporary_password": password},
+        "Claims manager created",
+    )
 
+
+@router.get("/audit-log", summary="Who did what, newest first")
+def audit_log(
+    user: Admin,
+    db: Db,
+    entity: str | None = Query(None, max_length=30),
+    before: int | None = Query(None, gt=0, description="Only entries older than this audit_id"),
+    limit: int = Query(50, ge=1, le=200),
+) -> APIResponse:
+    where, params = ["1=1"], []
+    if entity:
+        where.append("entity = %s")
+        params.append(entity)
+    if before:
+        where.append("audit_id < %s")
+        params.append(before)
+    rows = fetch_all(
+        db,
+        f"SELECT * FROM audit_log WHERE {' AND '.join(where)} ORDER BY audit_id DESC LIMIT %s",
+        [*params, limit],
+    )
+    for row in rows:
+        row["detail"] = json.loads(row["detail"]) if row["detail"] else {}
+    return ok(rows)

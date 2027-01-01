@@ -1,3 +1,4 @@
+# Hosts the website only. Set BACKEND_URL in Netlify to the address of the backend.
 [build]
   base = "frontend"
   publish = ".next"

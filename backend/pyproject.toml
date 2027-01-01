@@ -1,15 +1,19 @@
 [project]
 name = "backend"
 version = "0.1.0"
-description = "Add your description here"
+description = "EnsureVault API: insurance policies, payments and claims"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "argon2-cffi>=25.1.0",
     "fastapi>=0.128.1",
+    "google-genai>=3.12.0",
     "mysql-connector-python>=9.5.0",
+    "pyjwt>=2.15.1",
+    "pypdf>=7.4.2",
     "python-dotenv>=1.2.1",
+    "python-multipart>=0.0.37",
     "uvicorn>=0.40.0",
-    "google-generativeai>=0.8.3",
 ]
 
 [dependency-groups]
@@ -17,6 +21,9 @@ dev = [
     "pytest>=8.0.0",
     "httpx>=0.27.0",
     "ruff>=0.3.0",
+    "pytest-cov>=7.1.0",
+    "pip-audit>=2.10.1",
+    "pytest-xdist>=3.9.0",
 ]
 
 [tool.ruff]
@@ -30,4 +37,4 @@ ignore = ["E501", "B008"] # Ignore long lines and Depends() in defaults
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-asyncio_mode = "auto"
+addopts = "-n 4 --dist loadfile"

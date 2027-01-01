@@ -1,166 +1,82 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useAuth } from "../../../context/AuthContext";
-import { ShieldCheck, Mail, Eye, EyeOff, Loader2, AlertCircle, Lock } from "lucide-react";
+import { ShieldCheck } from "lucide-react";
+import { Field, Notice, Submit } from "@/components/ui";
+import { homeFor, useAuth } from "@/context/AuthContext";
+import { errorText } from "@/lib/api";
 
-const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000/api/v1";
-
-// Demo credential hints shown below the form
-const hints = [
-    { label: "Customer", value: "amit.patel@email.com" },
-    { label: "Customer", value: "sneha.iyer@email.com" },
-    { label: "Agent", value: "rajesh.sharma@ensurevault.com" },
-    { label: "Manager", value: "manager@ensurevault.com" },
-    { label: "Admin", value: "admin@ensurevault.com" },
+// Demo accounts only exist when the database was filled with demo data.
+const SHOW_DEMO = process.env.NEXT_PUBLIC_DEMO_MODE !== "false";
+const DEMO_PASSWORD = "EnsureVault-Demo";
+const DEMO = [
+  { role: "Customer", email: "amit.patel@email.com", about: "Has policies, a payment to make and claims" },
+  { role: "New customer", email: "kavya.nair@email.com", about: "Waiting for an identity check" },
+  { role: "Agent", email: "rajesh.sharma@ensurevault.com", about: "Checks identities and approves policies" },
+  { role: "Claims manager", email: "manager@ensurevault.com", about: "Reviews and decides claims" },
+  { role: "Admin", email: "admin@ensurevault.com", about: "Sees company figures and the activity log" },
 ];
 
 export default function LoginPage() {
-    const { login } = useAuth();
-    const router = useRouter();
+  const { login } = useAuth();
+  const router = useRouter();
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
 
-    const [email, setEmail] = useState("");
-    const [password, setPassword] = useState("");
-    const [showPwd, setShowPwd] = useState(false);
-    const [loading, setLoading] = useState(false);
-    const [error, setError] = useState<string | null>(null);
+  const signIn = async (withEmail: string, withPassword: string) => {
+    setError("");
+    setBusy(true);
+    try {
+      router.push(homeFor(await login(withEmail, withPassword)));
+    } catch (e) {
+      setError(errorText(e));
+      setBusy(false);
+    }
+  };
 
-    const handleSubmit = async (e: React.FormEvent) => {
-        e.preventDefault();
-        setError(null);
-        setLoading(true);
-
-        try {
-            const res: Response = await fetch(`${API}/auth/login`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ email }),
-            });
-            const json = await res.json();
-            if (!res.ok) throw new Error(json.detail ?? "Invalid credentials.");
-
-            const { name, role, user_id, customer_id, email: userEmail, kyc_status } = json.data;
-            login(role, { name, user_id, customer_id, email: userEmail, kyc_status });
-
-            if (role === "customer") router.push("/customer/dashboard");
-            else if (role === "agent") router.push("/agent/dashboard");
-            else if (role === "claims_manager") router.push("/manager/dashboard");
-            else router.push("/admin/policies/create");
-        } catch (err: unknown) {
-            setError(err instanceof Error ? err.message : "Login failed.");
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    return (
-        <div className="min-h-[80vh] flex items-center justify-center animate-fade-in">
-            <div className="w-full max-w-md">
-
-                {/* Header card */}
-                <div className="bg-primary text-primary-foreground rounded-t-lg px-8 py-6">
-                    <div className="flex items-center gap-3">
-                        <ShieldCheck className="w-8 h-8 text-secondary" />
-                        <div>
-                            <h1 className="text-xl font-bold tracking-tight">EnsureVault</h1>
-                            <p className="text-sm text-primary-foreground/70">Secure Insurance Portal</p>
-                        </div>
-                    </div>
-                </div>
-
-                {/* Form card */}
-                <div className="glass-card rounded-t-none border-t-0 px-8 py-8 space-y-5">
-                    <div>
-                        <h2 className="text-xl font-semibold text-foreground">Sign in to your account</h2>
-                        <p className="text-sm text-muted-foreground mt-1">
-                            Enter your registered email address to continue.
-                        </p>
-                    </div>
-
-                    <form onSubmit={handleSubmit} className="space-y-4">
-                        {/* Email */}
-                        <div className="space-y-1.5">
-                            <label className="text-sm font-medium text-foreground">Email Address</label>
-                            <div className="relative">
-                                <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                                <input
-                                    type="email"
-                                    required
-                                    value={email}
-                                    onChange={(e) => setEmail(e.target.value)}
-                                    placeholder="yourname@email.com"
-                                    className="form-input pl-10"
-                                />
-                            </div>
-                        </div>
-
-                        {/* Password (UI only — no backend auth yet) */}
-                        <div className="space-y-1.5">
-                            <label className="text-sm font-medium text-foreground">Password</label>
-                            <div className="relative">
-                                <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                                <input
-                                    type={showPwd ? "text" : "password"}
-                                    required
-                                    value={password}
-                                    onChange={(e) => setPassword(e.target.value)}
-                                    placeholder="Enter your password"
-                                    className="form-input pl-10 pr-10"
-                                />
-                                <button
-                                    type="button"
-                                    onClick={() => setShowPwd(!showPwd)}
-                                    className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
-                                >
-                                    {showPwd ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                                </button>
-                            </div>
-                        </div>
-
-                        {/* Error */}
-                        {error && (
-                            <div className="flex items-center gap-2 text-sm text-destructive bg-destructive/8 border border-destructive/20 p-3 rounded-md">
-                                <AlertCircle className="w-4 h-4 shrink-0" />
-                                {error}
-                            </div>
-                        )}
-
-                        {/* Submit */}
-                        <button type="submit" disabled={loading} className="btn-primary w-full flex items-center justify-center gap-2 mt-1">
-                            {loading && <Loader2 className="w-4 h-4 animate-spin" />}
-                            {loading ? "Verifying..." : "Sign In"}
-                        </button>
-                    </form>
-
-                    {/* Divider */}
-                    <div className="border-t border-border pt-4">
-                        <p className="text-xs text-muted-foreground mb-2 font-medium uppercase tracking-wider">Demo Accounts</p>
-                        <div className="space-y-1.5">
-                            {hints.map((h) => (
-                                <button
-                                    key={h.value}
-                                    type="button"
-                                    onClick={() => setEmail(h.value)}
-                                    className="w-full flex items-center justify-between text-xs px-3 py-2 rounded-md bg-muted hover:bg-muted/80 transition-colors text-foreground/80"
-                                >
-                                    <span className="font-mono">{h.value}</span>
-                                    <span className={`px-2 py-0.5 rounded text-xs font-medium ${h.label === "Admin" ? "bg-red-100 text-red-700" :
-                                        h.label === "Agent" ? "bg-amber-100 text-amber-700" :
-                                            "bg-blue-100 text-blue-700"
-                                        }`}>{h.label}</span>
-                                </button>
-                            ))}
-                        </div>
-                        <p className="text-xs text-muted-foreground mt-3">Any password works in demo mode.</p>
-                    </div>
-                </div>
-
-                {/* Footer */}
-                <p className="text-center text-xs text-muted-foreground mt-4">
-                    © 2026 EnsureVault Financial Services. All rights reserved.
-                </p>
-            </div>
+  return (
+    <div className={`mx-auto grid gap-8 py-6 ${SHOW_DEMO ? "max-w-4xl md:grid-cols-2" : "max-w-md"}`}>
+      <div className="glass-card p-8 space-y-6 h-fit">
+        <div>
+          <ShieldCheck className="w-8 h-8 text-primary mb-3" />
+          <h1 className="text-2xl font-bold">Sign in</h1>
         </div>
-    );
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            signIn(email, password);
+          }}
+          className="space-y-4"
+        >
+          <Field label="Email" htmlFor="email">
+            <input id="email" type="email" autoComplete="username" required value={email} onChange={(e) => setEmail(e.target.value)} className="form-input" />
+          </Field>
+          <Field label="Password" htmlFor="password">
+            <input id="password" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} className="form-input" />
+          </Field>
+          {error && <Notice tone="bad"><span role="alert">{error}</span></Notice>}
+          <Submit busy={busy} busyText="Signing in..." className="w-full">Sign in</Submit>
+        </form>
+        <p className="text-sm text-muted-foreground">
+          New here? <Link href="/auth/register" className="text-primary font-semibold hover:underline">Create an account</Link>
+        </p>
+      </div>
+      {SHOW_DEMO && (
+        <div className="space-y-3">
+          <h2 className="text-lg font-semibold">Or try a demo account</h2>
+          <p className="text-sm text-muted-foreground">One click signs you in. Everyone shares these accounts, so don&apos;t enter anything private.</p>
+          {DEMO.map((d) => (
+            <button key={d.email} type="button" disabled={busy} onClick={() => signIn(d.email, DEMO_PASSWORD)} className="w-full text-left p-4 rounded-lg border border-border bg-card hover:border-primary/40 hover:shadow-md transition-all disabled:opacity-50">
+              <span className="font-semibold">{d.role}</span>
+              <span className="block text-sm text-muted-foreground">{d.about}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }

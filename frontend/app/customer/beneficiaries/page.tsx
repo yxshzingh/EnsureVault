@@ -1,360 +1,111 @@
 "use client";
 
-import { useAuth } from "@/context/AuthContext";
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import Link from "next/link";
-import { Users, Plus, Trash2, Loader2, AlertCircle, CheckCircle } from "lucide-react";
+import { Plus, Trash2 } from "lucide-react";
+import { Empty, Field, LoadError, Loading, Notice, PageHeader, Submit } from "@/components/ui";
 import { useToast } from "@/components/Toast";
+import { useApi } from "@/hooks/useApi";
+import { api, errorText } from "@/lib/api";
+import type { Nominee, Policy } from "@/lib/types";
 
-const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000/api/v1";
+const total = (people: Nominee[]) => people.reduce((sum, n) => sum + n.share_percent, 0);
 
-interface Nominee {
-  nom_id: number;
-  policy_id: number;
-  nominee_name: string;
-  relation: string;
-  share_percent: number;
-}
+function AddForm({ policy, left, onDone }: { policy: Policy; left: number; onDone: () => void }) {
+  const [form, setForm] = useState({ name: "", relation: "", share: String(left) });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const set = (key: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) => setForm({ ...form, [key]: e.target.value });
+  const id = (name: string) => `${name}-${policy.policy_id}`;
 
-interface Policy {
-  policy_id: number;
-  type_name: string;
-  status: string;
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await api("/policies/nominees", { json: { policy_id: policy.policy_id, nominee_name: form.name, relation: form.relation, share_percent: form.share } });
+      onDone();
+    } catch (err) {
+      setError(errorText(err));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form onSubmit={submit} className="space-y-4 pt-4 border-t border-border">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <Field label="Name" htmlFor={id("name")}><input id={id("name")} required minLength={2} maxLength={100} value={form.name} onChange={set("name")} className="form-input" /></Field>
+        <Field label="Relation to you" htmlFor={id("relation")}><input id={id("relation")} required minLength={2} maxLength={50} value={form.relation} onChange={set("relation")} className="form-input" /></Field>
+        <Field label={`Share (up to ${left}%)`} htmlFor={id("share")}><input id={id("share")} type="number" required min="0.01" max={left} step="0.01" value={form.share} onChange={set("share")} className="form-input" /></Field>
+      </div>
+      {error && <Notice tone="bad"><span role="alert">{error}</span></Notice>}
+      <div className="flex gap-3"><Submit busy={busy}>Add</Submit><button type="button" onClick={onDone} className="btn-outline">Cancel</button></div>
+    </form>
+  );
 }
 
 export default function BeneficiariesPage() {
-  const { user } = useAuth();
   const { toast } = useToast();
+  const policies = useApi<Policy[]>("/policies");
+  const nominees = useApi<Nominee[]>("/policies/nominees");
+  const [adding, setAdding] = useState<number | null>(null);
+  const [confirming, setConfirming] = useState<number | null>(null);
 
-  const [nominees, setNominees] = useState<Nominee[]>([]);
-  const [policies, setPolicies] = useState<Policy[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [showForm, setShowForm] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const [deleting, setDeleting] = useState<number | null>(null);
+  const error = policies.error ?? nominees.error;
+  if (error) return <LoadError message={error} retry={() => [policies, nominees].forEach((r) => r.reload())} />;
+  if (!policies.data || !nominees.data) return <Loading text="Loading your beneficiaries..." />;
+  const current = policies.data.filter((p) => p.status === "Active" || p.status === "Pending");
 
-  // Form state
-  const [selectedPolicy, setSelectedPolicy] = useState<number | null>(null);
-  const [nomineeName, setNomineeName] = useState("");
-  const [relation, setRelation] = useState("");
-  const [sharePercent, setSharePercent] = useState<number | null>(null);
-
-  const customerId = user?.customer_id ?? 1;
-
-  useEffect(() => {
-    const fetchData = async () => {
-      try {
-        const [nomRes, polRes] = await Promise.all([
-          fetch(`${API}/policies/nominees/all?customer_id=${customerId}`),
-          fetch(`${API}/policies/?customer_id=${customerId}`),
-        ]);
-
-        const nomJson = await nomRes.json();
-        const polJson = await polRes.json();
-
-        setNominees(nomJson.data ?? []);
-        setPolicies(polJson.data ?? []);
-      } catch (e: unknown) {
-        const message = e instanceof Error ? e.message : "Failed to load data";
-        toast(message, "error");
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchData();
-  }, [customerId, toast]);
-
-  const handleAddNominee = async (e: React.FormEvent) => {
-    e.preventDefault();
-
-    if (!selectedPolicy || !nomineeName || !relation || sharePercent === null) {
-      toast("Please fill all fields", "error");
-      return;
-    }
-
-    setSubmitting(true);
+  const remove = async (n: Nominee) => {
     try {
-      const res = await fetch(`${API}/policies/nominees/`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          policy_id: selectedPolicy,
-          nominee_name: nomineeName,
-          relation: relation,
-          share_percent: sharePercent,
-        }),
-      });
-
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.detail ?? "Failed to add beneficiary");
-
-      toast("Beneficiary added successfully!", "success");
-      setNominees([
-        ...nominees,
-        {
-          nom_id: json.data.nom_id,
-          policy_id: selectedPolicy,
-          nominee_name: nomineeName,
-          relation: relation,
-          share_percent: sharePercent,
-        },
-      ]);
-
-      // Reset form
-      setShowForm(false);
-      setSelectedPolicy(null);
-      setNomineeName("");
-      setRelation("");
-      setSharePercent(null);
-    } catch (e: unknown) {
-      const message = e instanceof Error ? e.message : "Failed to add beneficiary";
-      toast(message, "error");
+      await api(`/policies/nominees/${n.nom_id}`, { method: "DELETE" });
+      toast(`${n.nominee_name} removed.`, "success");
+      nominees.reload();
+    } catch (e) {
+      toast(errorText(e), "error");
     } finally {
-      setSubmitting(false);
+      setConfirming(null);
     }
   };
-
-  const handleDeleteNominee = async (nomId: number) => {
-    if (!confirm("Are you sure you want to remove this beneficiary?")) return;
-
-    setDeleting(nomId);
-    try {
-      const res = await fetch(`${API}/policies/nominees/${nomId}`, {
-        method: "DELETE",
-      });
-
-      if (!res.ok) throw new Error("Failed to delete beneficiary");
-
-      toast("Beneficiary removed successfully!", "success");
-      setNominees(nominees.filter((n) => n.nom_id !== nomId));
-    } catch (e: unknown) {
-      const message = e instanceof Error ? e.message : "Failed to delete";
-      toast(message, "error");
-    } finally {
-      setDeleting(null);
-    }
-  };
-
-  // Calculate remaining share percentage
-  const totalShare = nominees.reduce((sum, n) => sum + n.share_percent, 0);
-  const remainingShare = 100 - totalShare;
-
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center py-40 gap-3 text-muted-foreground">
-        <Loader2 className="w-6 h-6 animate-spin" />
-        <span>Loading beneficiaries...</span>
-      </div>
-    );
-  }
 
   return (
-    <div className="space-y-8 animate-premium-fade pb-20">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-4xl font-bold tracking-tight bg-clip-text text-transparent bg-gradient-to-r from-primary to-accent">
-            Beneficiaries
-          </h1>
-          <p className="text-muted-foreground mt-2">
-            Manage beneficiaries (nominees) for your insurance policies.
-          </p>
-        </div>
-        <button
-          onClick={() => setShowForm(!showForm)}
-          className="btn-primary flex items-center gap-2 shadow-lg shadow-primary/20 hover:-translate-y-0.5"
-        >
-          <Plus className="w-5 h-5" /> Add Beneficiary
-        </button>
-      </div>
-
-      {/* Add Nominee Form */}
-      {showForm && (
-        <div className="glass-card p-6 border-l-4 border-l-primary animate-in fade-in slide-in-from-top-2">
-          <h2 className="text-2xl font-bold mb-6">Add New Beneficiary</h2>
-          <form onSubmit={handleAddNominee} className="space-y-6">
-            {/* Policy Selection */}
-            <div>
-              <label className="block text-sm font-semibold mb-2">Select Policy</label>
-              <select
-                value={selectedPolicy ?? ""}
-                onChange={(e) => setSelectedPolicy(parseInt(e.target.value))}
-                className="form-input"
-                disabled={submitting}
-              >
-                <option value="">Choose a policy...</option>
-                {policies.map((p) => (
-                  <option key={p.policy_id} value={p.policy_id}>
-                    {p.type_name} (ID: {p.policy_id})
-                  </option>
+    <div className="space-y-6 pb-20">
+      <PageHeader back="/customer/dashboard" title="Beneficiaries" text="Choose who receives the money from each policy. Shares can total up to 100%." />
+      {current.length === 0 && <Empty>You need a policy first. <Link href="/customer/policies/request" className="text-primary underline">Get a policy</Link></Empty>}
+      {current.map((policy) => {
+        const people = nominees.data!.filter((n) => n.policy_id === policy.policy_id);
+        const left = 100 - total(people);
+        return (
+          <section key={policy.policy_id} className="glass-card p-6 space-y-4">
+            <div className="flex items-center justify-between gap-4">
+              <h2 className="text-xl font-bold">{policy.type_name} <span className="text-sm font-normal text-muted-foreground">EV-{policy.policy_id}</span></h2>
+              <span className="text-sm text-muted-foreground">{total(people)}% shared out</span>
+            </div>
+            {people.length > 0 && (
+              <ul className="divide-y divide-border">
+                {people.map((n) => (
+                  <li key={n.nom_id} className="py-3 flex items-center justify-between gap-3">
+                    <span><span className="font-semibold">{n.nominee_name}</span> <span className="text-sm text-muted-foreground">{n.relation}, {n.share_percent}%</span></span>
+                    {confirming === n.nom_id ? (
+                      <span className="flex gap-2 text-sm">
+                        <button onClick={() => remove(n)} className="px-3 py-1.5 rounded-md bg-destructive text-white font-medium">Remove</button>
+                        <button onClick={() => setConfirming(null)} className="px-3 py-1.5 rounded-md border border-border">Keep</button>
+                      </span>
+                    ) : (
+                      <button onClick={() => setConfirming(n.nom_id)} aria-label={`Remove ${n.nominee_name}`} className="p-2 text-destructive hover:bg-destructive/10 rounded-md"><Trash2 className="w-4 h-4" /></button>
+                    )}
+                  </li>
                 ))}
-              </select>
-            </div>
-
-            {/* Beneficiary Name */}
-            <div>
-              <label className="block text-sm font-semibold mb-2">Beneficiary Name</label>
-              <input
-                type="text"
-                placeholder="Full name"
-                value={nomineeName}
-                onChange={(e) => setNomineeName(e.target.value)}
-                className="form-input"
-                disabled={submitting}
-              />
-            </div>
-
-            {/* Relation */}
-            <div>
-              <label className="block text-sm font-semibold mb-2">Relation to Policyholder</label>
-              <input
-                type="text"
-                placeholder="e.g., Spouse, Child, Parent, Sibling"
-                value={relation}
-                onChange={(e) => setRelation(e.target.value)}
-                className="form-input"
-                disabled={submitting}
-              />
-            </div>
-
-            {/* Share Percentage */}
-            <div>
-              <label className="block text-sm font-semibold mb-2">
-                Payout Share (%)
-                {remainingShare < 100 && (
-                  <span className="text-xs text-muted-foreground ml-2">
-                    Available: {remainingShare}%
-                  </span>
-                )}
-              </label>
-              <input
-                type="number"
-                placeholder="1-100"
-                min="1"
-                max={remainingShare}
-                value={sharePercent ?? ""}
-                onChange={(e) => setSharePercent(e.target.value ? parseFloat(e.target.value) : null)}
-                className="form-input"
-                disabled={submitting || remainingShare === 0}
-              />
-              {remainingShare === 0 && (
-                <p className="text-xs text-red-500 mt-1">
-                  100% of shares already allocated. Remove a beneficiary first.
-                </p>
-              )}
-            </div>
-
-            {/* Buttons */}
-            <div className="flex gap-3">
-              <button
-                type="button"
-                onClick={() => setShowForm(false)}
-                className="btn-outline flex-1"
-                disabled={submitting}
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="btn-primary flex-1 flex items-center justify-center gap-2"
-                disabled={submitting}
-              >
-                {submitting ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    Adding...
-                  </>
-                ) : (
-                  <>
-                    <Plus className="w-4 h-4" />
-                    Add Beneficiary
-                  </>
-                )}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* Nominees by Policy */}
-      <div className="space-y-6">
-        {policies.length === 0 ? (
-          <div className="glass-card p-8 text-center border-l-4 border-l-muted">
-            <AlertCircle className="w-8 h-8 mx-auto text-muted-foreground mb-2" />
-            <p className="text-muted-foreground">
-              No active policies found. You need at least one policy to add beneficiaries.
-            </p>
-            <Link href="/customer/policies/request" className="text-primary hover:underline mt-2 inline-block">
-              Request a Policy
-            </Link>
-          </div>
-        ) : (
-          policies.map((policy) => {
-            const policyNominees = nominees.filter((n) => n.policy_id === policy.policy_id);
-            const policyShare = policyNominees.reduce((sum, n) => sum + n.share_percent, 0);
-
-            return (
-              <div key={policy.policy_id} className="glass-card p-6 border-l-4 border-l-primary">
-                <div className="flex items-center justify-between mb-4">
-                  <div className="flex items-center gap-3">
-                    <div className="p-2.5 bg-primary/10 rounded-lg">
-                      <Users className="w-6 h-6 text-primary" />
-                    </div>
-                    <div>
-                      <h3 className="text-xl font-bold">{policy.type_name} Insurance</h3>
-                      <p className="text-xs text-muted-foreground">Policy ID: {policy.policy_id}</p>
-                    </div>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-sm font-semibold">
-                      {policyShare}% <span className="text-xs text-muted-foreground">allocated</span>
-                    </p>
-                  </div>
-                </div>
-
-                {policyNominees.length === 0 ? (
-                  <p className="text-muted-foreground text-sm py-4 text-center border border-dashed border-border rounded-lg">
-                    No beneficiaries added yet
-                  </p>
-                ) : (
-                  <div className="space-y-3">
-                    {policyNominees.map((nominee) => (
-                      <div
-                        key={nominee.nom_id}
-                        className="p-4 rounded-lg bg-background/40 border border-border/50 hover:bg-background/60 transition-colors flex items-center justify-between group"
-                      >
-                        <div className="flex-1">
-                          <div className="flex items-center gap-3">
-                            <div className="w-2 h-2 rounded-full bg-primary" />
-                            <div>
-                              <h4 className="font-semibold text-sm">{nominee.nominee_name}</h4>
-                              <p className="text-xs text-muted-foreground">
-                                {nominee.relation} • {nominee.share_percent}% share
-                              </p>
-                            </div>
-                          </div>
-                        </div>
-                        <button
-                          onClick={() => handleDeleteNominee(nominee.nom_id)}
-                          disabled={deleting === nominee.nom_id}
-                          className="p-2 text-red-500 hover:bg-red-500/10 rounded-lg transition-colors disabled:opacity-50"
-                          title="Remove beneficiary"
-                        >
-                          {deleting === nominee.nom_id ? (
-                            <Loader2 className="w-4 h-4 animate-spin" />
-                          ) : (
-                            <Trash2 className="w-4 h-4" />
-                          )}
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            );
-          })
-        )}
-      </div>
+              </ul>
+            )}
+            {adding === policy.policy_id ? (
+              <AddForm policy={policy} left={left} onDone={() => { setAdding(null); nominees.reload(); }} />
+            ) : (
+              left > 0 && <button onClick={() => setAdding(policy.policy_id)} className="btn-outline flex items-center gap-2"><Plus className="w-4 h-4" /> Add someone</button>
+            )}
+          </section>
+        );
+      })}
     </div>
   );
 }

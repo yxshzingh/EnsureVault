@@ -33,16 +33,16 @@ export const useToast = () => useContext(ToastContext);
 // ─── Style map ──────────────────────────────────────────────────────────────
 const variantStyles: Record<ToastVariant, string> = {
   success:
-    "bg-green-50 dark:bg-green-950/60 border-green-200 dark:border-green-800 text-green-800 dark:text-green-200",
+    "bg-green-50 border-green-200 text-green-800",
   error:
-    "bg-red-50 dark:bg-red-950/60 border-red-200 dark:border-red-800 text-red-800 dark:text-red-200",
-  info: "bg-blue-50 dark:bg-blue-950/60 border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-200",
+    "bg-red-50 border-red-200 text-red-800",
+  info: "bg-blue-50 border-blue-200 text-blue-800",
 };
 
 const variantIcons: Record<ToastVariant, ReactNode> = {
-  success: <CheckCircle2 className="w-5 h-5 text-green-600 dark:text-green-400 shrink-0" />,
-  error: <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400 shrink-0" />,
-  info: <Info className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0" />,
+  success: <CheckCircle2 className="w-5 h-5 text-green-600 shrink-0" />,
+  error: <AlertCircle className="w-5 h-5 text-red-600 shrink-0" />,
+  info: <Info className="w-5 h-5 text-blue-600 shrink-0" />,
 };
 
 // ─── Provider ───────────────────────────────────────────────────────────────
@@ -67,8 +67,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     <ToastContext.Provider value={{ toast: addToast }}>
       {children}
 
-      {/* Toast container — fixed bottom-right */}
-      <div className="fixed bottom-6 right-6 z-[9999] flex flex-col gap-3 pointer-events-none max-w-sm w-full">
+      {/* Toast container — fixed at the top, clear of the help button */}
+      <div aria-live="polite" className="fixed top-20 right-4 left-4 sm:left-auto z-[9999] flex flex-col gap-3 pointer-events-none sm:max-w-sm sm:w-full">
         <AnimatePresence mode="popLayout">
           {toasts.map((t) => (
             <motion.div

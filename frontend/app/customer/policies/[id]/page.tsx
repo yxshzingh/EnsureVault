@@ -1,247 +1,87 @@
 "use client";
 
-import { useAuth } from "@/context/AuthContext";
-import { useState, useEffect } from "react";
 import Link from "next/link";
-import { FileText, Loader2, AlertCircle, ArrowLeft, Download, Phone, Mail } from "lucide-react";
-import { useToast } from "@/components/Toast";
 import { useParams } from "next/navigation";
-
-const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000/api/v1";
-
-interface Policy {
-  policy_id: number;
-  customer_id: number;
-  customer_name: string;
-  type_id: number;
-  type_name: string;
-  agent_id: number;
-  agent_name: string;
-  agent_email: string;
-  agent_phone: string;
-  start_date: string;
-  end_date: string;
-  status: string;
-  premium_amount: number;
-  created_at: string;
-}
-
-const statusColor: Record<string, string> = {
-  Active: "bg-green-500/10 text-green-600 dark:text-green-400",
-  Expired: "bg-gray-500/10 text-gray-500",
-  Cancelled: "bg-red-500/10 text-red-500",
-  Pending: "bg-yellow-500/10 text-yellow-600",
-};
+import { Mail, Printer } from "lucide-react";
+import { Badge, Empty, Fact, LoadError, Loading, PageHeader } from "@/components/ui";
+import { useApi } from "@/hooks/useApi";
+import { day, money } from "@/lib/format";
+import type { PolicyDetail } from "@/lib/types";
 
 export default function PolicyDetailPage() {
-  const { user } = useAuth();
-  const { toast } = useToast();
-  const params = useParams();
-  const policyId = params?.id as string;
+  const { id } = useParams<{ id: string }>();
+  const { data: policy, error, reload } = useApi<PolicyDetail>(`/policies/${encodeURIComponent(id)}`);
 
-  const [policy, setPolicy] = useState<Policy | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!policyId) return;
-
-    const fetchData = async () => {
-      try {
-        const res = await fetch(`${API}/policies/${policyId}`);
-        if (!res.ok) throw new Error("Policy not found");
-
-        const json = await res.json();
-        setPolicy(json.data);
-      } catch (e: unknown) {
-        const message = e instanceof Error ? e.message : "Unknown error";
-        setError(message);
-        toast("Could not load policy details.", "error");
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchData();
-  }, [policyId, toast]);
-
-  const handleDownloadPDF = () => {
-    if (!policy) return;
-    toast("PDF download feature coming soon.", "info");
-  };
-
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center py-40 gap-3 text-muted-foreground">
-        <Loader2 className="w-6 h-6 animate-spin" />
-        <span>Loading policy details...</span>
-      </div>
-    );
-  }
-
-  if (error || !policy) {
-    return (
-      <div className="flex flex-col items-center justify-center py-40 gap-2 text-red-500">
-        <AlertCircle className="w-8 h-8" />
-        <p className="font-medium">Error Loading Policy</p>
-        <p className="text-sm text-muted-foreground">{error}</p>
-        <Link href="/customer/policies" className="mt-4 text-primary hover:underline">
-          Back to All Policies
-        </Link>
-      </div>
-    );
-  }
-
-  const today = new Date();
-  const startDate = new Date(policy.start_date);
-  const endDate = new Date(policy.end_date);
-  const daysRemaining = Math.ceil((endDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-  const totalDays = Math.ceil((endDate.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24));
-  const percentComplete = Math.max(0, Math.min(100, ((totalDays - daysRemaining) / totalDays) * 100));
+  if (error) return <LoadError message={error} retry={reload} />;
+  if (!policy) return <Loading text="Loading your policy..." />;
+  const left = policy.max_coverage - policy.coverage_used;
+  const usedPercent = (policy.coverage_used / policy.max_coverage) * 100;
 
   return (
-    <div className="space-y-8 animate-slide-up pb-20">
-      <div className="flex items-center gap-3">
-        <Link href="/customer/policies" className="text-primary hover:underline">
-          <ArrowLeft className="w-5 h-5" />
-        </Link>
-        <h1 className="text-4xl font-bold tracking-tight">{policy.type_name} Insurance Policy</h1>
-      </div>
-
+    <div className="space-y-8 pb-20">
+      <PageHeader
+        back="/customer/policies"
+        title={`${policy.type_name} policy`}
+        text={`EV-${policy.policy_id}`}
+        actions={
+          <>
+            <button onClick={() => window.print()} className="btn-outline flex items-center gap-2 print:hidden"><Printer className="w-4 h-4" /> Print</button>
+            {policy.premiums_paid > 0 && policy.status !== "Cancelled" && <Link href={`/customer/claims/new?policy=${policy.policy_id}`} className="btn-primary print:hidden">Make a claim</Link>}
+          </>
+        }
+      />
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 space-y-6">
-          <div className="p-8 rounded-2xl border border-border bg-gradient-to-br from-background to-background/50 relative overflow-hidden">
-            <div className="absolute top-0 right-0 w-40 h-40 bg-primary/5 rounded-full -mr-20 -mt-20" />
-
-            <div className="flex justify-between items-start mb-8 relative">
-              <div>
-                <p className="text-[10px] text-muted-foreground uppercase font-bold tracking-widest mb-2">
-                  Policy Number
-                </p>
-                <p className="text-3xl font-bold">EV-{policy.policy_id}</p>
+          <section className="glass-card p-6 space-y-6">
+            <dl className="grid grid-cols-2 md:grid-cols-3 gap-5">
+              <Fact label="Status"><Badge status={policy.status}>{policy.status === "Pending" ? "Waiting for payment" : policy.status}</Badge></Fact>
+              <Fact label="Starts">{day(policy.start_date)}</Fact>
+              <Fact label="Ends">{day(policy.end_date)}</Fact>
+              <Fact label="Yearly premium">{money(policy.premium_amount)}</Fact>
+              <Fact label="Premiums paid">{policy.premiums_paid} of {policy.premiums_total}</Fact>
+              <Fact label="Next payment">{policy.next_due_date ? day(policy.next_due_date) : "None"}</Fact>
+            </dl>
+            <div>
+              <div className="flex justify-between text-sm mb-2">
+                <span>{money(left)} of cover left</span>
+                <span className="text-muted-foreground">out of {money(policy.max_coverage)}</span>
               </div>
-              <span
-                className={`px-4 py-2 rounded-lg text-sm font-bold ${statusColor[policy.status] ?? "bg-gray-500/10"}`}
-              >
-                {policy.status}
-              </span>
+              <div className="h-2 rounded-full bg-muted overflow-hidden"><div className="h-full bg-primary" style={{ width: `${100 - usedPercent}%` }} /></div>
             </div>
-
-            <div className="grid grid-cols-2 md:grid-cols-3 gap-6 relative">
-              <div>
-                <p className="text-[10px] text-muted-foreground uppercase font-bold tracking-widest mb-2">
-                  Coverage Start
-                </p>
-                <p className="text-lg font-semibold">{startDate.toLocaleDateString()}</p>
-              </div>
-
-              <div>
-                <p className="text-[10px] text-muted-foreground uppercase font-bold tracking-widest mb-2">
-                  Coverage End
-                </p>
-                <p className="text-lg font-semibold">{endDate.toLocaleDateString()}</p>
-              </div>
-
-              <div>
-                <p className="text-[10px] text-muted-foreground uppercase font-bold tracking-widest mb-2">
-                  Days Remaining
-                </p>
-                <p className="text-lg font-semibold text-primary">
-                  {daysRemaining > 0 ? daysRemaining : "Expired"}
-                </p>
-              </div>
-
-              <div>
-                <p className="text-[10px] text-muted-foreground uppercase font-bold tracking-widest mb-2">
-                  Annual Premium
-                </p>
-                <p className="text-2xl font-bold text-primary">₹{policy.premium_amount.toLocaleString()}</p>
-              </div>
-
-              <div>
-                <p className="text-[10px] text-muted-foreground uppercase font-bold tracking-widest mb-2">
-                  Created Date
-                </p>
-                <p className="text-lg font-semibold">{new Date(policy.created_at).toLocaleDateString()}</p>
-              </div>
-            </div>
-
-            {policy.status === "Active" && daysRemaining > 0 && (
-              <div className="mt-8 pt-6 border-t border-border">
-                <p className="text-[10px] text-muted-foreground uppercase font-bold tracking-widest mb-2">
-                  Coverage Progress
-                </p>
-                <div className="flex items-center gap-4">
-                  <div className="flex-1 bg-muted rounded-full h-2 overflow-hidden">
-                    <div
-                      className="bg-primary h-full transition-all duration-300"
-                      style={{ width: `${percentComplete}%` }}
-                    />
-                  </div>
-                  <span className="text-sm font-semibold text-muted-foreground min-w-fit">{Math.round(percentComplete)}%</span>
-                </div>
-              </div>
+          </section>
+          <section className="glass-card p-6 space-y-4">
+            <h2 className="text-lg font-semibold">Payments</h2>
+            {policy.payments.length === 0 ? (
+              <Empty>No payments yet.</Empty>
+            ) : (
+              <ul className="divide-y divide-border text-sm">
+                {policy.payments.map((p) => (
+                  <li key={p.txn_id} className="py-3 flex justify-between gap-4">
+                    <div>
+                      <p className="font-semibold">{p.kind === "Payout" ? "Claim paid to you" : "Premium"}</p>
+                      <p className="text-muted-foreground">{day(p.payment_date)}{p.card_last4 && `, card ending ${p.card_last4}`}{p.failure_reason && `. ${p.failure_reason}`}</p>
+                    </div>
+                    <div className="text-right"><p className="font-semibold">{money(p.amount)}</p><Badge status={p.status} /></div>
+                  </li>
+                ))}
+              </ul>
             )}
-          </div>
-
-          <button
-            onClick={handleDownloadPDF}
-            className="w-full px-6 py-3 bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 transition-all flex items-center justify-center gap-2 font-medium"
-          >
-            <Download className="w-5 h-5" />
-            Download Policy Document
-          </button>
+          </section>
         </div>
-
         <div className="space-y-6">
-          <div className="p-6 rounded-2xl border border-border bg-background hover:shadow-lg transition-shadow">
-            <p className="text-[10px] text-muted-foreground uppercase font-bold tracking-widest mb-4">
-              Your Agent
-            </p>
-            <div className="space-y-4">
-              <div>
-                <p className="text-sm text-muted-foreground">Name</p>
-                <p className="font-bold text-lg">{policy.agent_name}</p>
-              </div>
-
-              <a
-                href={`mailto:${policy.agent_email}`}
-                className="flex items-center gap-2 text-sm text-primary hover:underline"
-              >
-                <Mail className="w-4 h-4" />
-                {policy.agent_email}
-              </a>
-
-              <a
-                href={`tel:${policy.agent_phone}`}
-                className="flex items-center gap-2 text-sm text-primary hover:underline"
-              >
-                <Phone className="w-4 h-4" />
-                {policy.agent_phone}
-              </a>
-
-              <button className="w-full mt-4 px-4 py-2 border border-primary text-primary rounded-lg hover:bg-primary/10 transition-all font-medium text-sm">
-                Contact Agent
-              </button>
-            </div>
-          </div>
-
-          <div className="p-6 rounded-2xl border border-border bg-background">
-            <p className="text-[10px] text-muted-foreground uppercase font-bold tracking-widest mb-4">
-              Quick Actions
-            </p>
-            <div className="space-y-2">
-              <button className="w-full px-4 py-2 text-sm font-medium border border-border rounded-lg hover:bg-background/80 transition-all">
-                File a Claim
-              </button>
-              <button className="w-full px-4 py-2 text-sm font-medium border border-border rounded-lg hover:bg-background/80 transition-all">
-                Renew Policy
-              </button>
-              <button className="w-full px-4 py-2 text-sm font-medium border border-border rounded-lg hover:bg-background/80 transition-all">
-                Request Changes
-              </button>
-            </div>
-          </div>
+          <section className="glass-card p-6 space-y-2">
+            <h2 className="text-lg font-semibold">Your agent</h2>
+            <p>{policy.agent_name}</p>
+            {policy.agent_email && <a href={`mailto:${policy.agent_email}`} className="flex items-center gap-2 text-sm text-primary hover:underline break-all"><Mail className="w-4 h-4 shrink-0" /> {policy.agent_email}</a>}
+          </section>
+          <section className="glass-card p-6 space-y-3">
+            <h2 className="text-lg font-semibold">Beneficiaries</h2>
+            {policy.nominees.length === 0 && <p className="text-sm text-muted-foreground">Nobody added yet.</p>}
+            {policy.nominees.map((n) => (
+              <p key={n.nom_id} className="flex justify-between text-sm"><span>{n.nominee_name} ({n.relation.toLowerCase()})</span><span className="font-semibold">{n.share_percent}%</span></p>
+            ))}
+            <Link href="/customer/beneficiaries" className="text-sm font-medium text-primary hover:underline print:hidden">Manage</Link>
+          </section>
         </div>
       </div>
     </div>
