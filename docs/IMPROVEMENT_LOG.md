@@ -93,7 +93,7 @@ One component test failed at first because of a mistake in the test itself, whic
 - GitHub now runs the server tests, website tests and browser tests on every pull request.
 - The README is shorter and only claims what the app does. Seven old status documents were replaced by it, and the course documents moved to `docs/course`.
 
-**Tested:** the Docker settings file is valid. Docker couldn't run where the work was done, so the build itself is tested by GitHub.
+**Tested:** the Docker settings file is valid. Docker couldn't run where the work was done, so GitHub tests the build. Its first run failed because my health check asked for a page that doesn't exist, so the website never started. I corrected the address.
 
 ## Choices made
 
