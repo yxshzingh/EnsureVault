@@ -93,7 +93,7 @@ One component test failed at first because of a mistake in the test itself, whic
 - GitHub now runs the server tests, website tests and browser tests on every pull request.
 - The README is shorter and only claims what the app does. Seven old status documents were replaced by it, and the course documents moved to `docs/course`.
 
-**Tested:** the Docker settings file is valid. Docker couldn't run where the work was done, so GitHub tests the build. Its first run failed because my health check asked for a page that doesn't exist, so the website never started. I corrected the address.
+**Tested:** the Docker settings file is valid. Docker couldn't run where the work was done, so GitHub tests the build. Its first run failed because my health check asked for a page that doesn't exist, so the website never started. I corrected the address, and the second run passed.
 
 ## Choices made
 
@@ -112,6 +112,7 @@ One component test failed at first because of a mistake in the test itself, whic
 | Python lint and formatting, website lint, type check | Clean |
 | Known package vulnerabilities, server and website | 0 |
 | Production build, Docker settings file | Passed |
+| GitHub's checks, including the 4 browser tests against the Docker build | Passed |
 
 The browser tests cover a wrong password, a new customer's whole journey from sign-up to claim, a manager deciding a clean and a suspicious claim, and every main page at phone width.
 
@@ -121,3 +122,4 @@ The browser tests cover a wrong password, a new customer's whole journey from si
 - Databases made by the old version must be recreated. There is no upgrade script.
 - Login and help limits are kept in memory, so they reset on restart and aren't shared between servers.
 - Payments are a simulation.
+- The public site at ensurevault-demo.netlify.app has the website only. It looks for the server on the visitor's own computer, so sign-in can't work there until the server is hosted and `BACKEND_URL` is set.
