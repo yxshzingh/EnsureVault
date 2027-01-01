@@ -1,13 +1,18 @@
 "use client";
 import { useState, useRef, useEffect } from 'react';
 import { Send, MessageSquare, X, Bot, User } from 'lucide-react';
-
-const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000/api/v1";
+import { useAuth } from '@/context/AuthContext';
+import { api, errorText } from '@/lib/api';
 
 export default function Chatbot() {
+    const { user } = useAuth();
+    return user && !user.must_change_password ? <ChatWindow key={user.user_id} /> : null;
+}
+
+function ChatWindow() {
     const [open, setOpen] = useState(false);
-    const [messages, setMessages] = useState<Array<{ role: string; text: string }>>([
-        { role: 'assistant', text: 'Hello! I am EnsureVault Assistant. How can I help you with your insurance today?' }
+    const [messages, setMessages] = useState<Array<{ role: string; text: string; source?: string }>>([
+        { role: 'assistant', text: 'Hello! Ask me how to do anything on this site.' }
     ]);
     const [input, setInput] = useState('');
     const [isLoading, setIsLoading] = useState(false);
@@ -31,45 +36,27 @@ export default function Chatbot() {
         setIsLoading(true);
 
         try {
-            const res = await fetch(`${API}/chat/`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ message: userMsg }),
-                signal: AbortSignal.timeout(30000), // 30 second timeout
-            });
-            const data = await res.json();
-            
-            if (res.ok && data.reply) {
-                setMessages((prev) => [...prev, { role: 'assistant', text: data.reply }]);
-            } else if (data.detail) {
-                // Handle error response from API
-                setMessages((prev) => [...prev, { role: 'assistant', text: 'I encountered an issue processing your request. Please try again later.' }]);
-            } else {
-                setMessages((prev) => [...prev, { role: 'assistant', text: 'Unable to process your request. Please try again.' }]);
-            }
+            const { reply, source } = await api<{ reply: string; source: string }>('/chat', { json: { message: userMsg } });
+            setMessages((prev) => [...prev, { role: 'assistant', text: reply, source }]);
         } catch (e) {
-            if (e instanceof Error && e.name === 'AbortError') {
-                setMessages((prev) => [...prev, { role: 'assistant', text: 'Request timed out. Please try again.' }]);
-            } else {
-                setMessages((prev) => [...prev, { role: 'assistant', text: 'Service unavailable. My systems are currently undergoing maintenance.' }]);
-            }
+            setMessages((prev) => [...prev, { role: 'assistant', text: errorText(e) }]);
         } finally {
             setIsLoading(false);
         }
     };
 
     return (
-        <div className="fixed bottom-24 right-6 z-[70] font-sans">
+        <div className="font-sans">
             <button
                 onClick={toggleChat}
-                className={`flex items-center justify-center w-14 h-14 rounded-full shadow-2xl transition-all duration-300 hover:scale-110 active:scale-95 ${open ? 'bg-destructive rotate-90' : 'bg-primary'
-                    }`}
+                aria-expanded={open}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md font-medium text-muted-foreground hover:text-primary hover:bg-primary/5 transition-colors"
             >
-                {open ? <X className="text-white w-6 h-6" /> : <MessageSquare className="text-white w-6 h-6" />}
+                <MessageSquare className="hidden sm:block h-4 w-4" /> Help
             </button>
 
             {open && (
-                <div className="absolute bottom-20 right-0 w-96 h-[500px] glass rounded-2xl flex flex-col shadow-2xl animate-premium-fade overflow-hidden border border-white/20">
+                <div className="absolute top-16 right-4 w-[min(24rem,calc(100vw-2rem))] h-[min(500px,calc(100vh-6rem))] bg-background rounded-2xl flex flex-col shadow-2xl animate-premium-fade overflow-hidden border border-white/20">
                     {/* Header */}
                     <div className="p-4 bg-primary text-white flex items-center justify-between">
                         <div className="flex items-center gap-3">
@@ -77,11 +64,11 @@ export default function Chatbot() {
                                 <Bot className="w-6 h-6" />
                             </div>
                             <div>
-                                <h3 className="font-semibold text-sm">EnsureVault AI</h3>
-                                <p className="text-[10px] text-white/70">Online & Ready to Help</p>
+                                <h3 className="font-semibold text-sm">Help assistant</h3>
+                                <p className="text-xs text-white/80">Questions about using EnsureVault</p>
                             </div>
                         </div>
-                        <button onClick={() => setOpen(false)} className="hover:bg-white/10 p-1 rounded-lg transition-colors">
+                        <button onClick={() => setOpen(false)} aria-label="Close" className="hover:bg-white/10 p-1 rounded-lg transition-colors">
                             <X className="w-4 h-4" />
                         </button>
                     </div>
@@ -100,6 +87,11 @@ export default function Chatbot() {
                                         : 'bg-primary text-white rounded-tr-none'
                                         }`}>
                                         {msg.text}
+                                        {msg.source && (
+                                            <span className="block mt-1.5 text-[11px] text-gray-500">
+                                                {msg.source === 'gemini' ? 'Written by Gemini, so check anything important' : 'From our help pages'}
+                                            </span>
+                                        )}
                                     </div>
                                 </div>
                             </div>
@@ -121,8 +113,8 @@ export default function Chatbot() {
                         <div ref={messagesEndRef} />
                     </div>
 
-                    {/* Input Area (Forced Dark Theme for consistency) */}
-                    <div className="p-4 bg-[#0a0a0c] border-t border-white/10 rounded-b-2xl">
+                    {/* Input */}
+                    <div className="p-4 bg-card border-t border-border rounded-b-2xl">
                         <div className="relative group">
                             <input
                                 type="text"
@@ -130,19 +122,19 @@ export default function Chatbot() {
                                 onKeyDown={(e) => e.key === 'Enter' && sendMessage()}
                                 onChange={(e) => setInput(e.target.value)}
                                 className="w-full bg-white border border-gray-200 rounded-xl px-4 py-3 pr-12 text-sm text-gray-900 placeholder:text-gray-500 focus:ring-2 focus:ring-primary/50 focus:border-primary outline-none transition-all shadow-sm"
-                                placeholder="Consult the vault..."
+                                placeholder="Ask a question"
+                                aria-label="Your question"
+                                maxLength={1000}
                             />
                             <button
                                 onClick={sendMessage}
                                 disabled={!input.trim() || isLoading}
+                                aria-label="Send"
                                 className="absolute right-2 top-1/2 -translate-y-1/2 p-2 text-primary hover:bg-white/10 rounded-lg transition-all disabled:opacity-30"
                             >
                                 <Send className="w-5 h-5" />
                             </button>
                         </div>
-                        <p className="text-[10px] text-center mt-2 text-slate-500 uppercase tracking-widest font-semibold opacity-60">
-                            Elite Intelligence • Powered by Gemini
-                        </p>
                     </div>
                 </div>
             )}

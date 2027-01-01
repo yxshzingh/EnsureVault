@@ -1,63 +1,78 @@
 "use client";
 
-import { createContext, useContext, useEffect, useState, ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useState, ReactNode } from "react";
+import { api } from "@/lib/api";
 
-export type Role = "customer" | "admin" | "agent" | "claims_manager" | null;
+export type Role = "customer" | "admin" | "agent" | "claims_manager";
 
 export interface AuthUser {
-    name: string;
-    role: Role;
-    user_id: number;
-    customer_id?: number;
-    email?: string;
-    kyc_status?: string;
+  user_id: number;
+  name: string;
+  email: string;
+  role: Role;
+  customer_id: number | null;
+  agent_id: number | null;
+  must_change_password: boolean;
+  kyc_status?: "Pending" | "Verified" | "Rejected";
 }
 
 interface AuthContextType {
-    user: AuthUser | null;
-    login: (role: Role, info: Omit<AuthUser, "role">) => void;
-    logout: () => void;
+  user: AuthUser | null;
+  /** True until we know whether someone is signed in. */
+  loading: boolean;
+  login: (email: string, password: string) => Promise<AuthUser>;
+  logout: () => Promise<void>;
+  refresh: () => Promise<void>;
 }
 
+export const HOME: Record<Role, string> = {
+  customer: "/customer/dashboard",
+  agent: "/agent/dashboard",
+  claims_manager: "/manager/dashboard",
+  admin: "/admin/dashboard",
+};
+
+export const homeFor = (user: AuthUser) => (user.must_change_password ? "/account/password" : HOME[user.role]);
+
 const AuthContext = createContext<AuthContextType>({
-    user: null,
-    login: () => { },
-    logout: () => { },
+  user: null,
+  loading: true,
+  login: async () => {
+    throw new Error("AuthProvider is missing");
+  },
+  logout: async () => {},
+  refresh: async () => {},
 });
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-    const [user, setUser] = useState<AuthUser | null>(null);
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [loading, setLoading] = useState(true);
 
-    useEffect(() => {
-        // Defer so setState is not called synchronously inside an effect
-        const t = setTimeout(() => {
-            try {
-                const stored = localStorage.getItem("ev_user");
-                if (stored) setUser(JSON.parse(stored));
-            } catch {
-                // ignore malformed storage
-            }
-        }, 0);
-        return () => clearTimeout(t);
-    }, []);
+  const refresh = useCallback(
+    () =>
+      api<AuthUser>("/auth/me")
+        .then(setUser)
+        .catch(() => setUser(null))
+        .finally(() => setLoading(false)),
+    [],
+  );
 
-    const login = (role: Role, info: Omit<AuthUser, "role">) => {
-        if (!role) return;
-        const u: AuthUser = { ...info, role };
-        localStorage.setItem("ev_user", JSON.stringify(u));
-        setUser(u);
-    };
+  useEffect(() => {
+    refresh();
+  }, [refresh]);
 
-    const logout = () => {
-        localStorage.removeItem("ev_user");
-        setUser(null);
-    };
+  const login = async (email: string, password: string) => {
+    const signedIn = await api<AuthUser>("/auth/login", { json: { email, password } });
+    setUser(signedIn);
+    return signedIn;
+  };
 
-    return (
-        <AuthContext.Provider value={{ user, login, logout }}>
-            {children}
-        </AuthContext.Provider>
-    );
+  const logout = async () => {
+    await api("/auth/logout", { method: "POST" });
+    setUser(null);
+  };
+
+  return <AuthContext.Provider value={{ user, loading, login, logout, refresh }}>{children}</AuthContext.Provider>;
 }
 
 export const useAuth = () => useContext(AuthContext);

@@ -1,56 +1,57 @@
-version: '3.8'
-
+# `docker compose up --build`, then open http://localhost:3000
+# Settings can go in a .env file next to this one: SECRET_KEY, COOKIE_SECURE, GEMINI_API_KEY.
 services:
   db:
     image: mysql:8.0
-    container_name: ensurevault-db
+    # Lets the app's own (non-root) user create the triggers and procedures.
+    command: --log-bin-trust-function-creators=1
     environment:
-      MYSQL_ROOT_PASSWORD: password
       MYSQL_DATABASE: ensurevault
-    ports:
-      - "3307:3306"
+      MYSQL_USER: ensurevault
+      MYSQL_PASSWORD: ${DB_PASSWORD:-local-only-password}
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
     volumes:
-      # All .sql files in backend/sql/ are auto-executed in alphabetical order on first boot:
-      # 1. schema.sql → 2. seed.sql → 3. stored_procedures.sql → 4. triggers.sql
-      - ./backend/sql:/docker-entrypoint-initdb.d
+      - db-data:/var/lib/mysql
     healthcheck:
-      test: [ "CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-ppassword" ]
-      interval: 10s
+      # Over TCP, because MySQL only listens there once its first-time setup is done.
+      test: mysqladmin ping -h 127.0.0.1 -u "$$MYSQL_USER" -p"$$MYSQL_PASSWORD"
+      interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 30
 
   backend:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    container_name: ensurevault-backend
-    ports:
-      - "8000:8000"
+    build: ./backend
+    # The demo data loads only when the database has no tables yet.
+    command: sh -c "python -m src.db_init --if-empty --seed && exec uvicorn src.main:app --host 0.0.0.0 --port 8000"
     environment:
-      - DB_HOST=db
-      - DB_PORT=3306
-      - DB_USER=root
-      - DB_PASSWORD=password
-      - DB_NAME=ensurevault
-      - FRONTEND_URL=http://localhost:3000
-    volumes:
-      - ./backend:/app
-    env_file:
-      - ./backend/.env
+      DB_HOST: db
+      DB_PORT: 3306
+      DB_USER: ensurevault
+      DB_PASSWORD: ${DB_PASSWORD:-local-only-password}
+      DB_NAME: ensurevault
+      SECRET_KEY: ${SECRET_KEY:-}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-}
     depends_on:
       db:
         condition: service_healthy
+    healthcheck:
+      test: python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"
+      interval: 5s
+      timeout: 5s
+      retries: 20
 
   frontend:
     build:
       context: ./frontend
-      dockerfile: Dockerfile
       args:
-        - NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
-    container_name: ensurevault-frontend
+        BACKEND_URL: http://backend:8000
     ports:
       - "3000:3000"
-    environment:
-      - NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
+
+volumes:
+  db-data:

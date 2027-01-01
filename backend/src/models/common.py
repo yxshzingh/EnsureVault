@@ -1,30 +1,40 @@
-from typing import Any, List, Optional
+from decimal import Decimal
+from typing import Annotated, Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
+
+ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=100)]
+Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=5, max_length=500)]
+Email = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True,
+        to_lower=True,
+        max_length=150,
+        pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$",
+    ),
+]
+Money = Annotated[Decimal, Field(gt=0, le=100_000_000, decimal_places=2)]
 
 
 class APIResponse(BaseModel):
     """Standard envelope returned by every endpoint."""
 
-    success: bool = Field(..., description="Whether the request completed successfully")
+    success: bool = Field(True, description="Whether the request completed successfully")
     message: str = Field(..., description="Human-readable status message")
-    data: Optional[Any] = Field(None, description="Payload — shape varies per endpoint")
+    data: Any | None = Field(None, description="Payload; its shape varies per endpoint")
 
 
-class PaginatedResponse(BaseModel):
-    """Paginated list envelope."""
+def _plain(value: Any) -> Any:
+    """Send money as JSON numbers everywhere, rather than strings in some places."""
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    return value
 
-    success: bool = Field(..., description="Whether the request completed successfully")
-    message: str = Field(..., description="Human-readable status message")
-    data: List[Any] = Field(..., description="List of items for the current page")
-    total: int = Field(..., ge=0, description="Total number of items across all pages")
-    page: int = Field(..., ge=1, description="Current page number (1-indexed)")
-    per_page: int = Field(..., ge=1, description="Number of items per page")
 
-
-class ErrorResponse(BaseModel):
-    """Shape of all 4XX / 5XX error bodies."""
-
-    success: bool = Field(False, description="Always false for errors")
-    message: str = Field(..., description="Short error summary")
-    detail: Optional[str] = Field(None, description="Extended diagnostic info (may be null)")
+def ok(data: Any = None, message: str = "OK") -> APIResponse:
+    return APIResponse(message=message, data=_plain(data))

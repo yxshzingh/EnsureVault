@@ -1,271 +1,103 @@
 "use client";
 
-import { useAuth } from "@/context/AuthContext";
-import { useState, useEffect } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
-import { ShoppingCart, Loader2, CheckCircle2, ArrowLeft, AlertCircle } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { Field, LoadError, Loading, Notice, PageHeader, Submit } from "@/components/ui";
 import { useToast } from "@/components/Toast";
+import { useApi } from "@/hooks/useApi";
+import { api, errorText } from "@/lib/api";
+import { isoDay, money } from "@/lib/format";
+import type { PolicyType } from "@/lib/types";
 
-const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000/api/v1";
-
-interface PolicyType {
+interface Quote {
   type_id: number;
-  type_name: string;
-  base_premium: number;
-  max_coverage: number;
+  risk_multiplier: number;
+  calculated_premium: number;
 }
 
 export default function RequestPolicyPage() {
-  const { user } = useAuth();
   const { toast } = useToast();
-
-  const [policyTypes, setPolicyTypes] = useState<PolicyType[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
-  const [submitted, setSubmitted] = useState(false);
-
-  // Form state
-  const [selectedType, setSelectedType] = useState<number | null>(null);
-  const [startDate, setStartDate] = useState("");
-  const [endDate, setEndDate] = useState("");
-  const [calculatedPremium, setCalculatedPremium] = useState<number | null>(null);
+  const router = useRouter();
+  const types = useApi<PolicyType[]>("/policy-types");
+  const kyc = useApi<{ kyc_status: string }>("/kyc/me");
+  const [typeId, setTypeId] = useState<number | null>(null);
+  const [start, setStart] = useState(() => isoDay(new Date()));
+  const [years, setYears] = useState(1);
+  const [quote, setQuote] = useState<Quote | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
 
   useEffect(() => {
-    const fetchPolicyTypes = async () => {
-      try {
-        const res = await fetch(`${API}/policy-types/`);
-        const json = await res.json();
-        if (!res.ok) throw new Error(json.detail ?? "Failed to load policy types");
-        setPolicyTypes(json.data ?? []);
-      } catch (e: unknown) {
-        const message = e instanceof Error ? e.message : "Failed to load policies";
-        toast(message, "error");
-      } finally {
-        setLoading(false);
-      }
+    if (!typeId) return;
+    let current = true;
+    api<Quote>("/premium/calculate", { json: { type_id: typeId } })
+      .then((q) => current && setQuote(q))
+      .catch((e) => current && setError(errorText(e)));
+    return () => {
+      current = false;
     };
+  }, [typeId]);
 
-    fetchPolicyTypes();
-  }, [toast]);
+  const loadError = types.error ?? kyc.error;
+  if (loadError) return <LoadError message={loadError} retry={() => [types, kyc].forEach((r) => r.reload())} />;
+  if (!types.data || !kyc.data) return <Loading text="Loading plans..." />;
 
-  // Calculate premium when dates change (simplified calculation)
-  useEffect(() => {
-    if (selectedType && startDate && endDate) {
-      const selected = policyTypes.find(t => t.type_id === selectedType);
-      if (selected) {
-        const start = new Date(startDate);
-        const end = new Date(endDate);
-        const daysInYears = (end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24 * 365);
-        const estimated = selected.base_premium * Math.max(1, daysInYears);
-        setCalculatedPremium(Math.round(estimated * 100) / 100);
-      }
-    } else {
-      setCalculatedPremium(null);
-    }
-  }, [selectedType, startDate, endDate, policyTypes]);
-
-  const handleSubmit = async (e: React.FormEvent) => {
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedType || !startDate || !endDate) {
-      toast("Please fill all fields", "error");
-      return;
-    }
-
-    if (new Date(endDate) <= new Date(startDate)) {
-      toast("End date must be after start date", "error");
-      return;
-    }
-
-    if (!user || !user.customer_id) {
-      toast("Customer information not found. Please log in again.", "error");
-      return;
-    }
-
-    setSubmitting(true);
+    setError("");
+    setBusy(true);
     try {
-      const res = await fetch(`${API}/policies/requests/`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          customer_id: user.customer_id,
-          type_id: selectedType,
-          start_date: startDate,
-          end_date: endDate,
-          premium_amount: null, // Let server calculate
-        }),
-      });
-
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.detail ?? "Failed to submit request");
-
-      toast("Policy request submitted! Your agent will review shortly.", "success");
-      setSubmitted(true);
-    } catch (e: unknown) {
-      const message = e instanceof Error ? e.message : "Submission failed";
-      toast(message, "error");
-    } finally {
-      setSubmitting(false);
+      await api("/policies/requests", { json: { type_id: typeId, start_date: start, term_years: years } });
+      toast("Request sent. Your agent will look at it soon.", "success");
+      router.push("/customer/policies");
+    } catch (err) {
+      setError(errorText(err));
+      setBusy(false);
     }
   };
 
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center py-40 gap-3 text-muted-foreground">
-        <Loader2 className="w-6 h-6 animate-spin" />
-        <span>Loading policy options...</span>
-      </div>
-    );
-  }
-
-  if (submitted) {
-    return (
-      <div className="flex flex-col items-center justify-center py-20 animate-fade-in space-y-6 max-w-2xl mx-auto">
-        <div className="p-6 bg-green-500/10 rounded-full">
-          <CheckCircle2 className="w-16 h-16 text-green-500" />
-        </div>
-        <h2 className="text-3xl font-bold">Request Submitted!</h2>
-        <p className="text-muted-foreground text-lg max-w-md text-center">
-          Your policy request has been submitted successfully. Your assigned agent will review it shortly and contact you to confirm.
-        </p>
-        <div className="grid grid-cols-2 gap-4 w-full mt-6">
-          <Link
-            href="/customer/dashboard"
-            className="px-6 py-2 bg-secondary text-secondary-foreground rounded-full hover:bg-secondary/90 transition font-medium text-center"
-          >
-            Back to Dashboard
-          </Link>
-          <button
-            onClick={() => {
-              setSubmitted(false);
-              setSelectedType(null);
-              setStartDate("");
-              setEndDate("");
-            }}
-            className="px-6 py-2 bg-primary text-primary-foreground rounded-full hover:bg-primary/90 transition font-medium"
-          >
-            Request Another Policy
-          </button>
-        </div>
-      </div>
-    );
-  }
-
+  const shown = quote?.type_id === typeId ? quote : null;
   return (
-    <div className="max-w-3xl mx-auto space-y-8 animate-slide-up">
-      <Link href="/customer/dashboard" className="flex items-center gap-2 text-primary hover:underline text-sm font-medium mb-4">
-        <ArrowLeft className="w-4 h-4" />
-        Back to Dashboard
-      </Link>
-
-      <div>
-        <h1 className="text-4xl font-bold tracking-tight">Request Insurance Policy</h1>
-        <p className="text-muted-foreground mt-2">Choose a policy type, set your coverage dates, and submit for approval.</p>
-      </div>
-
-      <div className="bg-blue-500/10 border border-blue-500/20 p-4 rounded-xl flex items-start gap-4">
-        <AlertCircle className="w-6 h-6 text-blue-500 mt-1 shrink-0" />
-        <div>
-          <h3 className="font-semibold text-blue-600 dark:text-blue-400">How It Works</h3>
-          <p className="text-sm text-foreground/80 mt-1">
-            Submit your policy request → Agent reviews and approves → Policy becomes active → You can start using it
-          </p>
-        </div>
-      </div>
-
-      <form className="glass-card p-8 space-y-8" onSubmit={handleSubmit}>
-        {/* Policy Type Selection */}
-        <div className="space-y-4">
-          <label className="text-lg font-semibold">Select Insurance Type</label>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {policyTypes.map((type) => (
-              <button
-                key={type.type_id}
-                type="button"
-                onClick={() => setSelectedType(type.type_id)}
-                className={`p-4 rounded-lg border-2 transition-all ${
-                  selectedType === type.type_id
-                    ? "border-primary bg-primary/10"
-                    : "border-border bg-background hover:border-primary/50"
-                }`}
-              >
-                <h3 className="font-bold text-lg mb-2">{type.type_name}</h3>
-                <p className="text-sm text-muted-foreground">
-                  From ₹{(type.base_premium / 12).toLocaleString()}/month
-                </p>
-                <p className="text-xs text-muted-foreground mt-2">
-                  Max coverage: ₹{type.max_coverage.toLocaleString()}
-                </p>
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Coverage Dates */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <div className="space-y-2">
-            <label htmlFor="start-date" className="text-sm font-medium">
-              Coverage Start Date
-            </label>
-            <input
-              id="start-date"
-              type="date"
-              value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
-              min={new Date().toISOString().split('T')[0]}
-              className="w-full bg-white/5 border border-white/10 rounded-lg p-3 outline-none focus:ring-2 focus:ring-primary transition-all"
-            />
-          </div>
-
-          <div className="space-y-2">
-            <label htmlFor="end-date" className="text-sm font-medium">
-              Coverage End Date
-            </label>
-            <input
-              id="end-date"
-              type="date"
-              value={endDate}
-              onChange={(e) => setEndDate(e.target.value)}
-              min={startDate || new Date().toISOString().split('T')[0]}
-              className="w-full bg-white/5 border border-white/10 rounded-lg p-3 outline-none focus:ring-2 focus:ring-primary transition-all"
-            />
-          </div>
-        </div>
-
-        {/* Premium Preview */}
-        {calculatedPremium && (
-          <div className="bg-primary/10 border border-primary/20 rounded-lg p-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-muted-foreground mb-1">Estimated Annual Premium</p>
-                <p className="text-3xl font-bold text-primary">₹{calculatedPremium.toLocaleString()}</p>
-                <p className="text-xs text-muted-foreground mt-1">
-                  Server will calculate exact premium based on your profile
-                </p>
-              </div>
-              <ShoppingCart className="w-12 h-12 text-primary opacity-20" />
+    <div className="max-w-3xl mx-auto space-y-8 pb-20">
+      <PageHeader back="/customer/policies" title="Get a policy" text="Choose a plan. Your agent approves it, then your cover starts once you pay." />
+      {kyc.data.kyc_status !== "Verified" ? (
+        <Notice tone="wait">We need to check who you are first. <Link href="/customer/profile" className="font-semibold underline">Go to your profile</Link></Notice>
+      ) : (
+        <form onSubmit={submit} className="glass-card p-6 md:p-8 space-y-8">
+          <fieldset className="space-y-3">
+            <legend className="font-semibold mb-3">Plan</legend>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {types.data.map((t) => (
+                <label key={t.type_id} className={`p-4 rounded-lg border-2 cursor-pointer transition-all has-[:focus-visible]:ring-2 ring-primary/50 ${typeId === t.type_id ? "border-primary bg-primary/5" : "border-border hover:border-primary/40"}`}>
+                  <input type="radio" name="plan" required className="sr-only" checked={typeId === t.type_id} onChange={() => { setError(""); setTypeId(t.type_id); }} />
+                  <span className="block font-bold text-lg">{t.type_name}</span>
+                  <span className="block text-sm text-muted-foreground">Up to {money(t.max_coverage)} of cover</span>
+                </label>
+              ))}
             </div>
+          </fieldset>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <Field label="Cover starts" htmlFor="start">
+              <input id="start" type="date" required min={isoDay(new Date())} value={start} onChange={(e) => setStart(e.target.value)} className="form-input" />
+            </Field>
+            <Field label="How long for" htmlFor="years">
+              <select id="years" value={years} onChange={(e) => setYears(Number(e.target.value))} className="form-input">
+                {[1, 2, 3, 4, 5].map((y) => <option key={y} value={y}>{y} {y === 1 ? "year" : "years"}</option>)}
+              </select>
+            </Field>
           </div>
-        )}
-
-        {/* Submit Button */}
-        <button
-          type="submit"
-          disabled={submitting || !selectedType || !startDate || !endDate}
-          className="w-full py-4 rounded-xl bg-gradient-to-r from-primary to-accent text-white font-bold hover:opacity-90 transition-opacity shadow-lg shadow-primary/20 disabled:opacity-50 flex items-center justify-center gap-2"
-        >
-          {submitting ? (
-            <>
-              <Loader2 className="w-5 h-5 animate-spin" />
-              Submitting Request...
-            </>
-          ) : (
-            <>
-              <ShoppingCart className="w-5 h-5" />
-              Request Policy
-            </>
+          {shown && (
+            <div className="rounded-lg bg-primary/5 border border-primary/20 p-5">
+              <p className="text-sm text-muted-foreground">Your price</p>
+              <p className="text-3xl font-bold text-primary">{money(shown.calculated_premium)}<span className="text-base font-normal text-muted-foreground"> a year</span></p>
+              {shown.risk_multiplier > 1 && <p className="text-sm text-muted-foreground mt-1">This includes {Math.round((shown.risk_multiplier - 1) * 100)}% extra because of your earlier claims.</p>}
+            </div>
           )}
-        </button>
-      </form>
+          {error && <Notice tone="bad"><span role="alert">{error}</span></Notice>}
+          <Submit busy={busy} busyText="Sending..." className="w-full">Send request</Submit>
+        </form>
+      )}
     </div>
   );
 }

@@ -2,86 +2,76 @@ name: EnsureVault CI
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
-    branches: ["main"]
+
+permissions:
+  contents: read
 
 jobs:
-  # 1. Frontend Checks
-  frontend-checks:
-    name: Frontend (Lint & Build)
+  frontend:
+    name: Website checks
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: frontend
-    
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: '20'
-          cache: 'npm'
+          node-version: 24
+          cache: npm
           cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm audit --audit-level=high
 
-      - name: Install Dependencies
-        run: npm ci
-
-      - name: Run Linter
-        run: npm run lint
-
-      - name: Run Tests
-        run: npm run test -- --passWithNoTests
-
-      - name: Production Build Check
-        run: npm run build
-        env:
-          NEXT_PUBLIC_API_URL: http://localhost:8000/api/v1
-
-  # 2. Backend Checks
-  backend-checks:
-    name: Backend (Lint & Test)
+  backend:
+    name: Server checks
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: backend
-    
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: ci
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pci"
+          --health-interval=5s --health-timeout=5s --health-retries=30
+    env:
+      DB_HOST: 127.0.0.1
+      DB_USER: root
+      DB_PASSWORD: ci
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
-          version: "latest"
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pytest
+      - run: uv run pip-audit
 
-      - name: Set up Python
-        run: uv python install 3.12
-
-      - name: Install Dependencies
-        run: uv sync --frozen --group dev
-
-      - name: Run Ruff (Linter)
-        run: uv run ruff check src/ tests/
-
-      - name: Run Pytest
-        run: uv run pytest tests/
-        env:
-          DATABASE_URL: mysql+mysqlconnector://root:password@localhost:3306/ensurevault
-
-  # 3. Docker Build Verification
-  docker-build:
-    name: Docker Build Check
+  app:
+    name: Whole app in Docker
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
-      - name: Verify Docker Compose Config
-        run: docker compose config
-
-      - name: Build Images
-        run: docker compose build
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: docker compose up --build --detach --wait --wait-timeout 300
+      - run: npm ci && npx playwright install --with-deps chromium
+        working-directory: frontend
+      - run: npm run e2e
+        working-directory: frontend
+      - if: failure()
+        run: docker compose logs --tail 200

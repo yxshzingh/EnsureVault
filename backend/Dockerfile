@@ -1,21 +1,17 @@
 FROM python:3.12-slim
 
 WORKDIR /app
+RUN pip install --no-cache-dir uv
 
-# Install uv package manager
-RUN pip install uv
-
-# Copy dependency definition files
 COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev
 
-# Install dependencies into the system environment (or inside uv's virtual env)
-RUN uv sync --frozen
+COPY src ./src
+COPY sql ./sql
 
-# Copy application source code
-COPY . .
+ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1
+RUN useradd --no-create-home app
+USER app
 
-# Expose backend port
 EXPOSE 8000
-
-# Start FastAPI application using Uvicorn
-CMD ["uv", "run", "uvicorn", "src.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "src.main:app", "--host", "0.0.0.0", "--port", "8000"]
